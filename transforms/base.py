@@ -50,9 +50,10 @@ def export_type(path) -> str | None:
     """'Items' / 'Clients' / ... from an accounting-system export (row 2, col B)."""
     try:
         ws = openpyxl.load_workbook(path, read_only=True).active
-        row = next(ws.iter_rows(min_row=2, max_row=2, values_only=True))
-        if row and row[0] == "Export Type:":
-            return str(row[1]).strip()
+        row = list(next(ws.iter_rows(min_row=2, max_row=2, values_only=True)))
+        for i, v in enumerate(row[:3]):  # some exports start in column B
+            if v == "Export Type:" and i + 1 < len(row):
+                return str(row[i + 1]).strip()
     except Exception:
         pass
     return None
