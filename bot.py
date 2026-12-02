@@ -423,8 +423,12 @@ async def run_transform(update, ctx, g, t, files, once=None, force=False):
                                     caption=caption[:1024])
     if len(caption) > 1024:
         await ctx.bot.send_message(chat_id, caption[1024:4000], message_thread_id=g["output"])
-    consume_batch(chat_id, [res.output])
-    await say(update, f"Done, the file is in Output. These input files are used up and will be "
+    for extra in res.extra:
+        with open(extra, "rb") as f:
+            await ctx.bot.send_document(chat_id, f, filename=extra.name, message_thread_id=g["output"])
+    consume_batch(chat_id, [res.output, *res.extra])
+    what = "the file is" if not res.extra else f"the {1 + len(res.extra)} files are"
+    await say(update, f"Done, {what} in Output. These input files are used up and will be "
                       f"deleted here in {PURGE_HOURS:g} hours.")
 
 

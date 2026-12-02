@@ -16,6 +16,7 @@ class Result:
     warnings: list[str] = field(default_factory=list)
     lines: list = field(default_factory=list)
     missing: dict = field(default_factory=dict)  # things a person must answer before import
+    extra: list = field(default_factory=list)    # more output files, posted after `output`
 
 
 class Transform:

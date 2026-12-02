@@ -14,6 +14,7 @@ from pathlib import Path
 import openpyxl
 
 from transforms.base import Result, Transform, export_type
+from transforms.dksh.working import build as build_working
 
 HERE = Path(__file__).parent
 
@@ -103,13 +104,17 @@ def is_report(path) -> bool:
         return False
 
 
+HEADER_ROW_REPORT = 3
+
+
 def read_report(path):
     ws = openpyxl.load_workbook(path, read_only=True, data_only=True)["OS Monthly"]
     rows = ws.iter_rows(min_row=3, values_only=True)
     header = [_s(h) for h in next(rows)]
     out = []
-    for r in rows:
+    for n, r in enumerate(rows, HEADER_ROW_REPORT + 1):
         d = dict(zip(header, r))
+        d["_row"] = n
         if not _s(d.get("Billing No.")):
             continue
         out.append(d)
@@ -156,7 +161,7 @@ class DKSH(Transform):
             if code:
                 clients_by_code.setdefault(code, []).append((c["ClientName"], c["ClientNumber"]))
 
-        lines, dropped_returns = [], 0
+        lines, dropped_returns, kept = [], 0, []
         missing_items, missing_clients = {}, {}
         day = None
         for d in report:
@@ -165,11 +170,15 @@ class DKSH(Transform):
             if amount < 0 or reason.upper().startswith("RUD"):
                 dropped_returns += 1
                 continue
+            kept_row = {"row": d["_row"]}
+            kept.append(kept_row)
             qty = _num(d.get("Sales Qty"))
             if qty == 0:
                 qty = _num(d.get("FOC Qty"))
                 amount = 0.0
             if qty == 0:
+                kept_row.update(item=item_by_mfr.get(_s(d.get("Product Code")), ""),
+                                client_no="", client_name="")
                 continue
             bdate = _s(d.get("Billing Date"))
             if isinstance(d.get("Billing Date"), (dt.date, dt.datetime)):
@@ -194,6 +203,8 @@ class DKSH(Transform):
                 client = (pref or matches)[0]
             if not client:
                 missing_clients[ccode] = _s(d.get("Customer Name"))
+            kept_row.update(item=item or "", client_no=client[1] if client else "",
+                            client_name=client[0] if client else "")
 
             lines.append({
                 "billing": _s(d.get("Billing No.")), "date": bdate.replace("/", "-"),
@@ -226,6 +237,7 @@ class DKSH(Transform):
         d_, m_, y_ = stamp.split("/")
         out = out_dir / f"{y_}-{m_}-{d_} DKSH Sale Send Items Transactions.xlsx"
         wb.save(out)
+        work = build_working(files["report"], kept, out_dir / f"{y_}-{m_}-{d_} Sale DKSH.xlsx")
 
         notes = [f"{len(lines)} lines, {len({l['billing'] for l in lines})} invoices, "
                  f"{dropped_returns} return lines dropped."]
@@ -240,7 +252,7 @@ class DKSH(Transform):
                 f"{len(missing_items)} product code(s) not found in Items (ManufactureNumber):\n"
                 + "\n".join(f"  {k}  {v}" for k, v in sorted(missing_items.items())))
         return Result(output=out, summary="\n".join(notes), warnings=warnings, lines=lines,
-                      missing={k: v for k, v in sorted(missing_clients.items())})
+                      missing={k: v for k, v in sorted(missing_clients.items())}, extra=[work])
 
     # ---- teaching the bot which client a DKSH customer code belongs to ----
     SHORTCUTS = {"new": "CLT0003849", "ret": "CLT0004310"}
