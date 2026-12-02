@@ -426,6 +426,8 @@ async def run_transform(update, ctx, g, t, files, once=None, force=False):
     for extra in res.extra:
         with open(extra, "rb") as f:
             await ctx.bot.send_document(chat_id, f, filename=extra.name, message_thread_id=g["output"])
+    await ctx.bot.send_message(chat_id, "___________________\n___________________",
+                               message_thread_id=g["output"])
     consume_batch(chat_id, [res.output, *res.extra])
     what = "the file is" if not res.extra else f"the {1 + len(res.extra)} files are"
     await say(update, f"Done, {what} in Output. These input files are used up and will be "
