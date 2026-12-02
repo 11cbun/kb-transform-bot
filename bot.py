@@ -219,7 +219,7 @@ async def topic(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await finish_setup(update, ctx, TRANSFORMS[g["transform"]], g["instr"], g["output"])
 
 
-HELP_STAFF = ("\n\nIf the bot asks a question in Input, reply to its message with the answers. "
+HELP_STAFF = ("\n\nWhen all files are in, send #done. If the bot asks a question in Input, reply to its message with the answers. "
               "Send /status in Input to see which files it has.")
 
 
@@ -299,10 +299,31 @@ async def on_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     files[role] = path
     save_current(chat_id, files)
     missing = [d for r, d in t.inputs.items() if r not in files]
+    msg = f"Got the {t.inputs[role]}."
+    if missing:
+        msg += "\nStill need:\n" + "\n".join(f"• {d}" for d in missing)
+    else:
+        msg += "\nI have everything. Send #done to make the import file."
+    if "#done" in (update.effective_message.caption or "").lower():
+        await done(update, ctx)  # '#done' written as the file's caption
+        return
+    await update.effective_message.reply_text(msg)
+
+
+async def done(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """#done in Input: the upload is complete, run the transform."""
+    g = in_input(update)
+    chat_id = update.effective_chat.id
+    if not g or not allowed(chat_id, update.effective_user.id):
+        return
+    t = TRANSFORMS[g["transform"]]
+    files = current_files(chat_id)
+    missing = [d for r, d in t.inputs.items() if r not in files]
     if missing:
         await update.effective_message.reply_text(
-            f"Got the {t.inputs[role]}. Still need:\n" + "\n".join(f"• {d}" for d in missing))
+            "I can't start yet. Still need:\n" + "\n".join(f"• {d}" for d in missing))
         return
+    await update.effective_message.reply_text("Working on it…")
     await run_transform(update, ctx, g, t, files)
 
 
@@ -337,6 +358,9 @@ async def run_transform(update, ctx, g, t, files, once=None, force=False):
 
 
 async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if "#done" in (update.effective_message.text or "").lower():
+        await done(update, ctx)
+        return
     g = in_input(update)
     if not g or "pending" not in ctx.chat_data or not allowed(update.effective_chat.id, update.effective_user.id):
         return

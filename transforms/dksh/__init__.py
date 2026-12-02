@@ -8,6 +8,7 @@ Inputs (recognised by content, not filename):
 from __future__ import annotations
 
 import datetime as dt
+from copy import copy
 from pathlib import Path
 
 import openpyxl
@@ -40,6 +41,14 @@ CONSTANTS = {
     "TaxAmount": "$0.00", "Project": "01-Depo Kith Bun", "CalculateTaxBeforeDis": "False",
     "Generate DO": "False",
 }
+
+
+def load_template():
+    """The accounting import sheet exactly as Sreyoun's finished files look (fonts, yellow columns,
+    widths, frozen header). Data rows are empty but pre-formatted."""
+    wb = openpyxl.load_workbook(HERE / "template.xlsx")
+    ws = wb.active
+    return wb, ws, ws.max_row
 
 
 def new_import_workbook():
@@ -195,11 +204,13 @@ class DKSH(Transform):
 
         lines.sort(key=lambda x: x["billing"])  # stable: keeps report order within a bill
 
-        wb = new_import_workbook()
-        ws = wb.active
+        wb, ws, styled_rows = load_template()
         col = {name: i + 1 for i, name in enumerate(COLS)}
         for i, ln in enumerate(lines):
             r = 6 + i
+            if r > styled_rows:  # more lines than the template pre-formats: copy row 6's look
+                for c in range(1, len(COLS) + 1):
+                    ws.cell(row=r, column=c)._style = copy(ws.cell(row=6, column=c)._style)
             vals = dict(CONSTANTS)
             vals.update({
                 "Reference": ln["billing"], "Date": ln["date"], "DueDate": ln["date"],
