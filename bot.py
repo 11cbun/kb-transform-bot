@@ -33,6 +33,7 @@ log = logging.getLogger("kbbot")
 
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 KEEP_DAYS = int(os.environ.get("KEEP_DAYS", "30"))
+PURGE_HOURS = float(os.environ.get("PURGE_HOURS", "16"))  # inputs are deleted this long after #done
 TRANSFORMS = load_all()
 TOPICS = ("Input", "Output", "Instruction")
 
@@ -42,6 +43,7 @@ db.executescript("""
 create table if not exists kv(k text primary key, v text);
 create table if not exists groups(chat_id integer primary key, transform text,
     input_topic integer, output_topic integer, instr_topic integer);
+create table if not exists purge(chat_id integer, msg_id integer, path text, due real);
 create table if not exists members(chat_id integer, user_id integer, name text,
     primary key(chat_id, user_id));
 """)
@@ -101,6 +103,63 @@ def current_files(chat_id) -> dict:
 
 def save_current(chat_id, files):
     (gdir(chat_id) / "current.json").write_text(json.dumps({k: str(v) for k, v in files.items()}))
+
+
+# ---------- one batch = everything posted in Input until #done ----------
+def batch_load(chat_id) -> list:
+    p = gdir(chat_id) / "batch.json"
+    return json.loads(p.read_text()) if p.exists() else []
+
+
+def track(chat_id, *msg_ids):
+    ids = batch_load(chat_id) + [i for i in msg_ids if i]
+    (gdir(chat_id) / "batch.json").write_text(json.dumps(ids))
+
+
+async def say(update: Update, text, **kw):
+    """Reply in the chat; replies in Input belong to the batch and are cleaned up with it."""
+    m = await update.effective_message.reply_text(text, **kw)
+    if in_input(update):
+        track(update.effective_chat.id, m.message_id)
+    return m
+
+
+def consume_batch(chat_id, extra_paths=()):
+    """The batch has been turned into an import file: inputs can't be reused, and they
+    (files on the server + messages in Input) are deleted PURGE_HOURS later."""
+    due = time.time() + PURGE_HOURS * 3600
+    rows = [(chat_id, mid, None, due) for mid in batch_load(chat_id)]
+    rows += [(chat_id, None, str(p), due) for p in list(current_files(chat_id).values()) + list(extra_paths)]
+    db.executemany("insert into purge values(?,?,?,?)", rows)
+    db.commit()
+    save_current(chat_id, {})
+    (gdir(chat_id) / "batch.json").write_text("[]")
+
+
+async def purge_loop(app):
+    import asyncio
+    while True:
+        try:
+            now = time.time()
+            for rowid, chat_id, mid, path in db.execute(
+                    "select rowid, chat_id, msg_id, path from purge where due<=?", (now,)).fetchall():
+                if mid:
+                    try:
+                        await app.bot.delete_message(chat_id, mid)
+                    except Exception as e:
+                        log.info("could not delete message %s: %s", mid, e)
+                if path:
+                    Path(path).unlink(missing_ok=True)
+                db.execute("delete from purge where rowid=?", (rowid,))
+            db.commit()
+        except Exception:
+            log.exception("purge failed")
+        await asyncio.sleep(300)
+
+
+async def on_start(app):
+    await cleanup(None)
+    app.create_task(purge_loop(app))
 
 
 # ---------- owner commands ----------
@@ -264,11 +323,12 @@ async def status(update: Update, ctx):
     g = in_input(update)
     if not g or not allowed(update.effective_chat.id, update.effective_user.id):
         return
+    track(update.effective_chat.id, update.effective_message.message_id)
     t = TRANSFORMS[g["transform"]]
     files = current_files(update.effective_chat.id)
     lines = [f"{'✅' if r in files else '⬜'} {d}" + (f"  ({files[r].name})" if r in files else "")
              for r, d in t.inputs.items()]
-    await update.effective_message.reply_text("\n".join(lines))
+    await say(update, "\n".join(lines))
 
 
 async def on_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -277,12 +337,13 @@ async def on_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return
     chat_id, user = update.effective_chat.id, update.effective_user
     if not allowed(chat_id, user.id):
-        await update.effective_message.reply_text("You're not allowed to use this group yet. Ask the owner.")
+        await say(update, "You're not allowed to use this group yet. Ask the owner.")
         return
+    track(chat_id, update.effective_message.message_id)
     t = TRANSFORMS[g["transform"]]
     doc = update.effective_message.document
     if not (doc.file_name or "").lower().endswith((".xlsx", ".xlsm")):
-        await update.effective_message.reply_text("Please send Excel files (.xlsx).")
+        await say(update, "Please send Excel files (.xlsx).")
         return
     day_dir = gdir(chat_id) / "files" / time.strftime("%Y-%m-%d")
     day_dir.mkdir(parents=True, exist_ok=True)
@@ -290,7 +351,7 @@ async def on_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await (await doc.get_file()).download_to_drive(path)
     role = t.classify(path)
     if not role:
-        await update.effective_message.reply_text(
+        await say(update, 
             "I don't recognise this file. I need:\n" + "\n".join(f"• {d}" for d in t.inputs.values()))
         return
     files = current_files(chat_id)
@@ -307,7 +368,7 @@ async def on_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if "#done" in (update.effective_message.caption or "").lower():
         await done(update, ctx)  # '#done' written as the file's caption
         return
-    await update.effective_message.reply_text(msg)
+    await say(update, msg)
 
 
 async def done(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -316,14 +377,15 @@ async def done(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
     if not g or not allowed(chat_id, update.effective_user.id):
         return
+    track(chat_id, update.effective_message.message_id)
     t = TRANSFORMS[g["transform"]]
     files = current_files(chat_id)
     missing = [d for r, d in t.inputs.items() if r not in files]
     if missing:
-        await update.effective_message.reply_text(
+        await say(update, 
             "I can't start yet. Still need:\n" + "\n".join(f"• {d}" for d in missing))
         return
-    await update.effective_message.reply_text("Working on it…")
+    await say(update, "Working on it…")
     await run_transform(update, ctx, g, t, files)
 
 
@@ -338,12 +400,12 @@ async def run_transform(update, ctx, g, t, files, once=None, force=False):
         res = t.run(files, out_dir, mem)
     except Exception as e:
         log.exception("transform failed")
-        await update.effective_message.reply_text(f"Sorry, the transform failed: {e}")
+        await say(update, f"Sorry, the transform failed: {e}")
         return
     memory_save(chat_id, mem)
     if res.missing and not force:
         ctx.chat_data["pending"] = {"once": once or {}}
-        q = await update.effective_message.reply_text(t.help_missing(res.missing), parse_mode=ParseMode.MARKDOWN)
+        q = await say(update, t.help_missing(res.missing), parse_mode=ParseMode.MARKDOWN)
         ctx.chat_data["question_id"] = q.message_id
         return
     ctx.chat_data.pop("pending", None)
@@ -354,7 +416,9 @@ async def run_transform(update, ctx, g, t, files, once=None, force=False):
                                     caption=caption[:1024])
     if len(caption) > 1024:
         await ctx.bot.send_message(chat_id, caption[1024:4000], message_thread_id=g["output"])
-    await update.effective_message.reply_text("Done, the file is in Output.")
+    consume_batch(chat_id, [res.output])
+    await say(update, f"Done, the file is in Output. These input files are used up and will be "
+                      f"deleted here in {PURGE_HOURS:g} hours.")
 
 
 async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -367,6 +431,7 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     m = update.effective_message
     if not m.reply_to_message or m.reply_to_message.message_id != ctx.chat_data.get("question_id"):
         return
+    track(update.effective_chat.id, m.message_id)
     t = TRANSFORMS[g["transform"]]
     files = current_files(update.effective_chat.id)
     mem = memory_load(update.effective_chat.id)
@@ -374,7 +439,7 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     memory_save(update.effective_chat.id, mem)
     once = {**ctx.chat_data["pending"]["once"], **once}
     if errors:
-        await m.reply_text("Not saved:\n" + "\n".join(errors))
+        await say(update, "Not saved:\n" + "\n".join(errors))
     await run_transform(update, ctx, g, t, files, once=once)
 
 
@@ -382,6 +447,7 @@ async def skip(update: Update, ctx):
     g = in_input(update)
     if not g or "pending" not in ctx.chat_data or not allowed(update.effective_chat.id, update.effective_user.id):
         return
+    track(update.effective_chat.id, update.effective_message.message_id)
     t = TRANSFORMS[g["transform"]]
     await run_transform(update, ctx, g, t, current_files(update.effective_chat.id),
                         once=ctx.chat_data["pending"]["once"], force=True)
@@ -421,7 +487,7 @@ def main():
     app.add_handler(CommandHandler("skip", skip))
     app.add_handler(MessageHandler(filters.Document.ALL & filters.ChatType.GROUPS, on_document))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.ChatType.GROUPS, on_text))
-    app.post_init = lambda a: cleanup(None)
+    app.post_init = on_start
     log.info("transforms: %s", ", ".join(TRANSFORMS))
     from telegram.error import InvalidToken
     try:

@@ -124,8 +124,8 @@ class DKSH(Transform):
         "items": "Items export from the accounting system",
         "clients": "Clients export from the accounting system",
     }
-    # Items/Clients change rarely: reuse the last uploaded copy if not sent today
-    sticky = {"items", "clients"}
+    # every batch is used once (consumed on #done), so all three files come with each batch
+    sticky: set[str] = set()
 
     def classify(self, path):
         if is_report(path):
