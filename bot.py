@@ -111,6 +111,14 @@ def batch_load(chat_id) -> list:
     return json.loads(p.read_text()) if p.exists() else []
 
 
+_locks: dict = {}
+
+
+def chat_lock(chat_id):
+    import asyncio
+    return _locks.setdefault(chat_id, asyncio.Lock())
+
+
 def track(chat_id, *msg_ids):
     ids = batch_load(chat_id) + [i for i in msg_ids if i]
     (gdir(chat_id) / "batch.json").write_text(json.dumps(ids))
@@ -354,11 +362,10 @@ async def on_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await say(update, 
             "I don't recognise this file. I need:\n" + "\n".join(f"• {d}" for d in t.inputs.values()))
         return
-    files = current_files(chat_id)
-    if role not in t.sticky:  # a new day: forget the previous non-sticky files
-        files = {k: v for k, v in files.items() if k in t.sticky}
-    files[role] = path
-    save_current(chat_id, files)
+    async with chat_lock(chat_id):  # files sent together (an album) arrive back to back
+        files = current_files(chat_id)  # the open batch; it is emptied only when #done is used up
+        files[role] = path              # same kind of file again = replace it
+        save_current(chat_id, files)
     missing = [d for r, d in t.inputs.items() if r not in files]
     msg = f"Got the {t.inputs[role]}."
     if missing:
