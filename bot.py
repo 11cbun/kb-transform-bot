@@ -376,7 +376,13 @@ def main():
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.ChatType.GROUPS, on_text))
     app.post_init = lambda a: cleanup(None)
     log.info("transforms: %s", ", ".join(TRANSFORMS))
-    app.run_polling(allowed_updates=Update.ALL_TYPES)
+    from telegram.error import InvalidToken
+    try:
+        app.run_polling(allowed_updates=Update.ALL_TYPES)
+    except InvalidToken:  # don't crash-loop (and don't print the token) on a bad token
+        log.error("Telegram rejected BOT_TOKEN. Set a fresh token from BotFather and restart.")
+        while True:
+            time.sleep(3600)
 
 
 if __name__ == "__main__":
