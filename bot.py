@@ -165,8 +165,28 @@ async def purge_loop(app):
         await asyncio.sleep(300)
 
 
+async def refresh_guides(bot):
+    """Post the sketchnote again in each group's Instruction topic when it has changed."""
+    import hashlib
+    for chat_id, tkey, instr in db.execute(
+            "select chat_id, transform, instr_topic from groups where instr_topic is not null").fetchall():
+        t = TRANSFORMS.get(tkey)
+        img = Path(__file__).parent / "transforms" / tkey / "guide.png"
+        if not t or not img.exists():
+            continue
+        ver = hashlib.sha1(img.read_bytes()).hexdigest()
+        if kv_get(f"guide:{chat_id}") == ver:
+            continue
+        try:
+            await post_guide(bot, chat_id, t, instr)
+            kv_set(f"guide:{chat_id}", ver)
+        except Exception as e:
+            log.warning("guide refresh failed for %s: %s", chat_id, e)
+
+
 async def on_start(app):
     await cleanup(None)
+    await refresh_guides(app.bot)
     app.create_task(purge_loop(app))
 
 
