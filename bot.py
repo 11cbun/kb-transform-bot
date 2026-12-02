@@ -356,7 +356,8 @@ async def cleanup(_):
 
 
 def main():
-    token = os.environ.get("BOT_TOKEN", "").strip()
+    import re
+    token = re.sub(r"[^0-9A-Za-z:_-]", "", os.environ.get("BOT_TOKEN", ""))  # drop stray \r, quotes, spaces
     if not token:
         log.error("BOT_TOKEN is not set. Add it to this project's environment and restart.")
         while True:
