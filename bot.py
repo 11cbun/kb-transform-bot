@@ -6,6 +6,7 @@ Owner commands (private chat or group):
   /setup <transform>   in a group: link it to a transform and create the topics
   /allow, /revoke      reply to someone's message in the group
   /members             list who may use this group
+  /guide               (re)post and pin the how-to sketchnote in Instruction
   /transforms          list installed transforms
 Staff (allowed members):
   drop files in Input; answer the bot's questions by replying; /skip; /status
@@ -161,14 +162,35 @@ async def setup(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await finish_setup(update, ctx, t, ids["Instruction"], ids["Output"])
 
 
-async def finish_setup(update, ctx, t, instr, output):
-    chat = update.effective_chat
-    msg = await ctx.bot.send_message(chat.id, t.instructions() + HELP_STAFF, message_thread_id=instr,
+async def post_guide(bot, chat_id, t, instr):
+    """Post the transform's how-to (sketchnote image if it has one) in Instruction and pin it."""
+    img = Path(__file__).parent / "transforms" / t.key / "guide.png"
+    if img.exists():
+        with open(img, "rb") as f:
+            msg = await bot.send_photo(chat_id, f, message_thread_id=instr,
+                                       caption=t.instructions() + HELP_STAFF, parse_mode=ParseMode.MARKDOWN)
+    else:
+        msg = await bot.send_message(chat_id, t.instructions() + HELP_STAFF, message_thread_id=instr,
                                      parse_mode=ParseMode.MARKDOWN)
     try:
-        await ctx.bot.pin_chat_message(chat.id, msg.message_id, disable_notification=True)
+        await bot.pin_chat_message(chat_id, msg.message_id, disable_notification=True)
     except Exception as e:
         log.warning("pin failed: %s", e)
+
+
+async def guide(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    g = group(update.effective_chat.id)
+    if not is_owner(update) or not g:
+        return
+    if not g["instr"]:
+        await update.effective_message.reply_text("Send /topic instruction inside the Instruction topic first.")
+        return
+    await post_guide(ctx.bot, update.effective_chat.id, TRANSFORMS[g["transform"]], g["instr"])
+
+
+async def finish_setup(update, ctx, t, instr, output):
+    chat = update.effective_chat
+    await post_guide(ctx.bot, chat.id, t, instr)
     for th in (output, instr):
         try:
             await ctx.bot.close_forum_topic(chat.id, th)  # only admins + bot can post
@@ -366,6 +388,7 @@ def main():
     app.add_handler(CommandHandler("claim", claim))
     app.add_handler(CommandHandler("setup", setup))
     app.add_handler(CommandHandler("topic", topic))
+    app.add_handler(CommandHandler("guide", guide))
     app.add_handler(CommandHandler("allow", allow))
     app.add_handler(CommandHandler("revoke", revoke))
     app.add_handler(CommandHandler("members", members))
